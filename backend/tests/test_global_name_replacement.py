@@ -72,6 +72,7 @@ def test_chaosr_replacement_skips_protected_command_payloads():
     text = (
         '[img_c storage="ビアンカ触手攻撃_L" layer=10]'
         '[std_alt_l storage="ビアンカ"]'
+        '[std_sw_l storage="ビアンカ"]'
         '[std_yui_special storage="ビアンカ"]'
         '[std_bia storage="ビアンカ"]'
         "ビアンカが動いた。"
@@ -81,6 +82,7 @@ def test_chaosr_replacement_skips_protected_command_payloads():
 
     assert '[img_c storage="ビアンカ触手攻撃_L" layer=10]' in replaced
     assert '[std_alt_l storage="ビアンカ"]' in replaced
+    assert '[std_sw_l storage="ビアンカ"]' in replaced
     assert '[std_yui_special storage="ビアンカ"]' in replaced
     assert '[std_bia storage="比安卡"]' in replaced
     assert "比安卡が動いた。" in replaced
@@ -185,6 +187,7 @@ def test_integration_replacement_skips_img_c_but_keeps_map_text_replacement(tmp_
     translated_script.write_text(
         '[img_c storage="ビアンカ触手攻撃_L" layer=10]\n'
         '[std_alt_l storage="ビアンカ"]\n'
+        '[std_sw_l storage="ビアンカ"]\n'
         '[std_yui_special storage="ビアンカ"]\n'
         "ビアンカは立っている。\n",
         encoding="utf_8",
@@ -204,6 +207,7 @@ def test_integration_replacement_skips_img_c_but_keeps_map_text_replacement(tmp_
     script_text = translated_script.read_text(encoding="utf_8")
     assert '[img_c storage="ビアンカ触手攻撃_L" layer=10]' in script_text
     assert '[std_alt_l storage="ビアンカ"]' in script_text
+    assert '[std_sw_l storage="ビアンカ"]' in script_text
     assert '[std_yui_special storage="ビアンカ"]' in script_text
     assert "比安卡は立っている。" in script_text
     assert translated_map.read_text(encoding="utf_8") == "map_btn_ch03.png　比安卡\n"
