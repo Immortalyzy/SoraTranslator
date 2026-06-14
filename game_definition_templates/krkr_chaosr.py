@@ -28,3 +28,14 @@ XP3_FILE_LIST = [
 # encoding specifics
 ORIGINAL_ENCODING = "cp932"
 TARGET_ENCODING = "utf_16"
+
+# Packaging mode:
+# - "safe_patch" creates one script-only XP3 under <project>/PatchPackage.
+# - "full_repack" keeps the legacy path that rewrites decoded scripts into the temp unpack tree
+#   and repacks the original XP3 archives. Use it when bootstrap scripts must be decoded before
+#   the game registers patch archives.
+PACKAGING_MODE = "safe_patch"
+
+# Patch archive filename for safe_patch mode. Some Chaos-R games load a specific name, for example:
+# PATCH_ARCHIVE_NAME = "CHAOS_VERSE_patch.xp3"
+PATCH_ARCHIVE_NAME = "patch.xp3"

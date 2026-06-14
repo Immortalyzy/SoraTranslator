@@ -19,3 +19,11 @@ Note that since we are not certain about the case of others games, we'll for now
 
 This method of extraction will omit the text outside any blocks. In the case of Chaos-R, it is only the text at the beginning of the script file. But for general purpose, the ScriptFile class should have a list storing all the text BEFORE any blocks. 
 
+### Patch packaging
+
+Chaos-R integration defaults to `PACKAGING_MODE = "safe_patch"`. This mode writes a single script-only XP3 to `<project>/PatchPackage/<PATCH_ARCHIVE_NAME>` from the already generated `TranslatedFiles` tree. It stages managed script-like files at the patch archive root by filename, so duplicate filenames are rejected before packing.
+
+Set `PATCH_ARCHIVE_NAME` in the game definition when the game loads a specific patch filename, such as `CHAOS_VERSE_patch.xp3`.
+
+Patch packaging cannot fix scripts that the engine loads before it registers patch archives. Use `PACKAGING_MODE = "full_repack"` when a game needs bootstrap scripts decoded or rewritten in the original XP3 load path before a patch archive can take effect.
+

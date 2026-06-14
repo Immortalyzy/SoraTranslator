@@ -20,8 +20,26 @@ from .parser import guess_file_type, parse_file, possible_content_re_default
 logger = getLogger(__name__)
 
 
+class PatchPackagingError(RuntimeError):
+    """Raised when safe patch XP3 packaging fails."""
+
+
 class ChaosRGame(Game):
     """Game class for Chaos_R games."""
+
+    PATCHING_MODE_SAFE_PATCH = "safe_patch"
+    PATCHING_MODE_FULL_REPACK = "full_repack"
+    PATCHING_MODE_ALIASES = {
+        "safe_patch": PATCHING_MODE_SAFE_PATCH,
+        "patch": PATCHING_MODE_SAFE_PATCH,
+        "patching": PATCHING_MODE_SAFE_PATCH,
+        "full_repack": PATCHING_MODE_FULL_REPACK,
+        "repack": PATCHING_MODE_FULL_REPACK,
+        "replace": PATCHING_MODE_FULL_REPACK,
+    }
+    DEFAULT_PATCH_ARCHIVE_NAME = "patch.xp3"
+    PATCH_OUTPUT_DIRECTORY_NAME = "PatchPackage"
+    PATCH_STAGING_DIRECTORY_NAME = "_staging"
 
     def __init__(self, paths, name="Chaos_R"):
         super().__init__(paths=paths, name=name)
@@ -50,10 +68,8 @@ class ChaosRGame(Game):
         self.temp_unpack_directory = ""
 
         # configurations
-        # patching mode includes:
-        # 1. patch: create a patch.xp3
-        # 2, replace: replace the original files with the translated files and repack the original .xp3 files
-        self.patching_mode = "patching"
+        self.patch_archive_name = self.DEFAULT_PATCH_ARCHIVE_NAME
+        self.patching_mode = self.PATCHING_MODE_SAFE_PATCH
 
     @classmethod
     def from_pythonfile(cls, paths, python_file):
@@ -64,15 +80,7 @@ class ChaosRGame(Game):
         if not os.path.exists(python_file):
             raise FileNotFoundError("The python file does not exist.")
 
-        # load the variables in the python file
-        spec = importlib.util.spec_from_file_location("module.name", python_file)
-        module = importlib.util.module_from_spec(spec)
-
-        # Read file with utf-8 encoding
-        with open(python_file, "r", encoding="utf-8") as f:
-            code = f.read()
-
-        exec(code, module.__dict__)
+        module = cls.load_python_module(python_file)
 
         if hasattr(module, "GAME_NAME"):
             name = module.GAME_NAME
@@ -120,6 +128,8 @@ class ChaosRGame(Game):
             instance.target_encoding = module.TARGET_ENCODING
         else:
             instance.target_encoding = "utf_8"
+
+        instance.apply_packaging_config_from_module(module)
 
         # verify the existence of the directory
         if not os.path.exists(instance.directory):
@@ -267,6 +277,29 @@ class ChaosRGame(Game):
 
     def integrate(self):
         """Integrate the text into the game."""
+        self.ensure_packaging_defaults()
+        self.refresh_packaging_config_from_project_definition()
+        self.generate_translated_files()
+
+        if self.patching_mode == self.PATCHING_MODE_SAFE_PATCH:
+            patch_archive_path = self.pack_patchxp3()
+            patch_output_directory = os.path.dirname(patch_archive_path)
+            return (
+                f"Patch archive {self.patch_archive_name} was created in {patch_output_directory}. "
+                f"For security reasons, place {self.patch_archive_name} beside the game executable in a disposable "
+                "copy of the game directory. Patch mode packages files from TranslatedFiles and cannot repair "
+                "bootstrap scripts loaded before the patch archive is registered; use full_repack mode for those games."
+            )
+
+        if self.patching_mode == self.PATCHING_MODE_FULL_REPACK:
+            self.sync_translated_files_to_temp_unpack()
+            self.repack_all_files()
+            return f"For security reasons, please replace the original files with the .xp3 files in {self.temp_unpack_directory}."
+
+        raise ValueError(f"Unsupported Chaos-R packaging mode: {self.patching_mode}")
+
+    def generate_translated_files(self):
+        """Generate TranslatedFiles content shared by patch and full-repack packaging."""
         for script_file in self.to_translate_file_list:
             script_file.update_from_textfiles()
 
@@ -278,9 +311,6 @@ class ChaosRGame(Game):
 
         self.populate_untranslated_script_files()
         self.apply_global_name_replacement_to_translated_files()
-        self.sync_translated_files_to_temp_unpack()
-        self.repack_all_files()
-        return f"For security reasons, please replace the original files with the .xp3 files in {self.temp_unpack_directory}."
 
     # ==== methods for packeging ==================================================================
     def unpack_allfiles(self, replace=True):
@@ -328,15 +358,111 @@ class ChaosRGame(Game):
         # read the to_translate_file_list
 
     def pack_patchxp3(self):
-        """instead of packing all files back, create a patch.xp3 file"""
-        # collect all files in the SoraTranslator/TranslatedFiles directory
-        # todo: implement this
-        pass
+        """Create one safe patch XP3 from TranslatedFiles script-like files."""
+        self.ensure_packaging_defaults()
+        patch_source_files = self.select_patch_source_files()
+        patch_storage_map = self.build_patch_storage_map(patch_source_files)
+
+        patch_output_directory = self.get_patch_output_directory()
+        patch_archive_path = self.get_patch_archive_path()
+        self._ensure_project_owned_path(patch_output_directory)
+        self._ensure_project_owned_path(patch_archive_path)
+        os.makedirs(patch_output_directory, exist_ok=True)
+        if os.path.exists(patch_archive_path):
+            os.remove(patch_archive_path)
+
+        staging_directory = self.create_patch_staging_directory()
+        self.stage_patch_files(patch_storage_map, staging_directory)
+
+        packer_result = self.run_xp3_packer(self.unpacker, staging_directory)
+        if getattr(packer_result, "returncode", 1) != 0:
+            raise PatchPackagingError(
+                self.format_packer_failure(
+                    "XP3 packer failed while creating the patch archive.",
+                    packer_result,
+                    staging_directory,
+                    patch_archive_path,
+                )
+            )
+
+        generated_archive_path = f"{staging_directory}.xp3"
+        if not os.path.exists(patch_archive_path) and os.path.exists(generated_archive_path):
+            shutil.move(generated_archive_path, patch_archive_path)
+
+        if not os.path.exists(patch_archive_path):
+            raise PatchPackagingError(
+                self.format_packer_failure(
+                    "XP3 packer finished but did not produce the expected patch archive.",
+                    packer_result,
+                    staging_directory,
+                    patch_archive_path,
+                )
+            )
+
+        return patch_archive_path
 
     def set_unpacker(self, unpacker):
         """Set the unpacker."""
         self.unpacker = unpacker
         return
+
+    def set_patching_mode(self, patching_mode):
+        """Set Chaos-R packaging mode using a normalized public value."""
+        normalized_mode = str(patching_mode).strip().lower().replace("-", "_").replace(" ", "_")
+        if normalized_mode not in self.PATCHING_MODE_ALIASES:
+            supported_modes = ", ".join(sorted({self.PATCHING_MODE_SAFE_PATCH, self.PATCHING_MODE_FULL_REPACK}))
+            raise ValueError(f"Unsupported Chaos-R packaging mode {patching_mode!r}. Use one of: {supported_modes}.")
+        self.patching_mode = self.PATCHING_MODE_ALIASES[normalized_mode]
+
+    def set_patch_archive_name(self, patch_archive_name):
+        """Set the generated patch archive filename."""
+        if not isinstance(patch_archive_name, str):
+            raise ValueError("PATCH_ARCHIVE_NAME must be a filename string.")
+
+        archive_name = patch_archive_name.strip()
+        if (
+            not archive_name
+            or os.path.basename(archive_name) != archive_name
+            or "/" in archive_name
+            or "\\" in archive_name
+        ):
+            raise ValueError("PATCH_ARCHIVE_NAME must be a filename, not a path.")
+
+        if not archive_name.lower().endswith(".xp3"):
+            raise ValueError("PATCH_ARCHIVE_NAME must end with .xp3.")
+
+        self.patch_archive_name = archive_name
+
+    def ensure_packaging_defaults(self):
+        """Backfill and normalize packaging fields for older saved projects."""
+        if not hasattr(self, "patch_archive_name"):
+            self.patch_archive_name = self.DEFAULT_PATCH_ARCHIVE_NAME
+
+        self.set_patching_mode(getattr(self, "patching_mode", self.PATCHING_MODE_SAFE_PATCH))
+
+    def apply_packaging_config_from_module(self, module):
+        """Apply optional Chaos-R packaging settings from a game definition module."""
+        if hasattr(module, "PATCH_ARCHIVE_NAME"):
+            self.set_patch_archive_name(module.PATCH_ARCHIVE_NAME)
+
+        if hasattr(module, "PACKAGING_MODE"):
+            self.set_patching_mode(module.PACKAGING_MODE)
+        elif hasattr(module, "PATCHING_MODE"):
+            self.set_patching_mode(module.PATCHING_MODE)
+
+    def refresh_packaging_config_from_project_definition(self):
+        """Refresh packaging settings from the copied project game definition if present."""
+        definition_path = os.path.join(self.game_resources_directory, "OriginalFiles", "game.py")
+        if not os.path.exists(definition_path):
+            return
+
+        try:
+            module = self.load_python_module(definition_path)
+        except Exception as exc:
+            logger.warning("Could not load Chaos-R packaging settings from %s: %s", definition_path, exc)
+            return
+
+        self.apply_packaging_config_from_module(module)
 
     def fix_encoding(self):
         """fix the encoding of the script files for the game, can only be called after unpacking the collection of the script files"""
@@ -470,7 +596,108 @@ class ChaosRGame(Game):
 
             shutil.copyfile(script_file.script_file_path, translated_path)
 
+    def select_patch_source_files(self):
+        """Select all managed script-like files from TranslatedFiles for safe patch packaging."""
+        if not os.path.isdir(self.translated_files_directory):
+            raise FileNotFoundError(f"TranslatedFiles directory does not exist: {self.translated_files_directory}")
+
+        source_files = self.select_files(self.translated_files_directory, self.script_extensions)
+        if not source_files:
+            raise FileNotFoundError(
+                f"No managed script-like files were found in TranslatedFiles: {self.translated_files_directory}"
+            )
+
+        return source_files
+
+    def build_patch_storage_map(self, source_files):
+        """Map source files to flat patch archive storage names and reject duplicates."""
+        source_by_storage_name = {}
+        for source_file in source_files:
+            storage_name = os.path.basename(source_file)
+            source_by_storage_name.setdefault(storage_name.lower(), []).append(source_file)
+
+        duplicate_entries = {
+            storage_key: paths for storage_key, paths in source_by_storage_name.items() if len(paths) > 1
+        }
+        if duplicate_entries:
+            message_lines = ["Duplicate patch storage filenames detected:"]
+            for paths in duplicate_entries.values():
+                message_lines.append(f"- {os.path.basename(paths[0])}:")
+                for path in paths:
+                    message_lines.append(f"  {path}")
+            raise ValueError("\n".join(message_lines))
+
+        return {source_file: os.path.basename(source_file) for source_file in source_files}
+
+    def get_patch_output_directory(self):
+        """Return the project-owned directory where patch archives are written."""
+        return os.path.join(self.game_resources_directory, self.PATCH_OUTPUT_DIRECTORY_NAME)
+
+    def get_patch_archive_path(self):
+        """Return the expected patch archive path."""
+        return os.path.join(self.get_patch_output_directory(), self.patch_archive_name)
+
+    def get_patch_staging_directory(self):
+        """Return the clean staging directory used as XP3 packer input."""
+        archive_stem = os.path.splitext(self.patch_archive_name)[0]
+        return os.path.join(
+            self.get_patch_output_directory(),
+            self.PATCH_STAGING_DIRECTORY_NAME,
+            archive_stem,
+        )
+
+    def create_patch_staging_directory(self):
+        """Create a clean project-owned patch staging directory for this build."""
+        staging_root = os.path.join(self.get_patch_output_directory(), self.PATCH_STAGING_DIRECTORY_NAME)
+        self._ensure_project_owned_path(staging_root)
+        if os.path.exists(staging_root):
+            shutil.rmtree(staging_root)
+
+        staging_directory = self.get_patch_staging_directory()
+        self._ensure_project_owned_path(staging_directory)
+        os.makedirs(staging_directory, exist_ok=True)
+        return staging_directory
+
+    def stage_patch_files(self, patch_storage_map, staging_directory):
+        """Copy patch source files into staging using flat root storage names."""
+        for source_file, storage_name in patch_storage_map.items():
+            shutil.copy2(source_file, os.path.join(staging_directory, storage_name))
+
+    def _ensure_project_owned_path(self, path):
+        """Ensure generated patch paths stay within the Sora project directory."""
+        project_path = os.path.abspath(self.game_resources_directory)
+        target_path = os.path.abspath(path)
+        if os.path.commonpath([project_path, target_path]) != project_path:
+            raise ValueError(f"Patch packaging path escapes project directory: {path}")
+
+    def format_packer_failure(self, message, packer_result, staging_directory, patch_archive_path):
+        """Return a user-facing packer failure message with process output."""
+        stdout = self.decode_process_output(getattr(packer_result, "stdout", ""))
+        stderr = self.decode_process_output(getattr(packer_result, "stderr", ""))
+        returncode = getattr(packer_result, "returncode", "unknown")
+        return (
+            f"{message}\n"
+            f"Packer: {self.unpacker}\n"
+            f"Input directory: {staging_directory}\n"
+            f"Expected archive: {patch_archive_path}\n"
+            f"Exit code: {returncode}\n"
+            f"stdout:\n{stdout or '<empty>'}\n"
+            f"stderr:\n{stderr or '<empty>'}"
+        )
+
     # ==== utility methods =========================================================================
+    @staticmethod
+    def load_python_module(python_file):
+        """Load a Python game definition file as a module."""
+        spec = importlib.util.spec_from_file_location("module.name", python_file)
+        module = importlib.util.module_from_spec(spec)
+
+        with open(python_file, "r", encoding="utf-8") as file:
+            code = file.read()
+
+        exec(code, module.__dict__)
+        return module
+
     @staticmethod
     def get_xp3file_list(directory):
         """
@@ -509,6 +736,18 @@ class ChaosRGame(Game):
         return
 
     @staticmethod
+    def run_xp3_packer(xp3_packer, input_directory):
+        """Run the XP3 packer and capture its output."""
+        return subprocess.run([xp3_packer, input_directory], capture_output=True)
+
+    @staticmethod
+    def decode_process_output(output):
+        """Decode subprocess output for failure messages."""
+        if isinstance(output, bytes):
+            return output.decode("utf-8", errors="replace").strip()
+        return str(output or "").strip()
+
+    @staticmethod
     def select_files(directory, extensions):
         """return a list of files with the given extensions"""
         file_list = []
@@ -517,8 +756,8 @@ class ChaosRGame(Game):
                 # get the file extension
                 file_extension = os.path.splitext(file)[1]
                 # if the file extension is .xp3, add it to the file list
-                if file_extension in extensions:
+                if file_extension.lower() in extensions:
                     # create the full file path
                     file_list.append(os.path.join(root, file))
 
-        return file_list
+        return sorted(file_list)
