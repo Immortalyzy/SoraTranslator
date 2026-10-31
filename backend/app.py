@@ -9,6 +9,7 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 from block import Block
 from project import Project
+import project_settings
 from scriptfile import ScriptFile
 from textfile import TextFile
 from constants import DEFAULT_ENV_FILE, DEFAULT_USER_CONFIG_FILE
@@ -293,7 +294,34 @@ def integrate_game():
     except Exception as e:
         json_data = {"status": False}
         logger.error("ERROR when trying to integrate game " + str(e))
+        json_data["error"] = str(e)
         return json_data
+
+
+@app.route("/project_settings", methods=["POST"])
+def project_settings_api():
+    try:
+        data = request.get_json()
+        project = Project.from_pickle(data["project_file_path"])
+        result = project_settings.payload(project)
+        if "settings" in data:
+            result["settings"] = project_settings.save(project.game, data["settings"])
+        return jsonify(status=True, **result)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        return jsonify(status=False, error=str(exc)), 400
+
+
+@app.route("/project_font", methods=["POST"])
+def project_font_api():
+    try:
+        project = Project.from_pickle(request.form["project_file_path"])
+        if project.game is None:
+            raise ValueError("Initialize the project first")
+        upload = request.files["font"]
+        result = project_settings.upload_font(project.game, upload.filename, upload.stream.read(64 * 1024 * 1024 + 1))
+        return jsonify(status=True, **result)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        return jsonify(status=False, error=str(exc)), 400
 
 
 @app.route("/change_file_property", methods=["POST"])

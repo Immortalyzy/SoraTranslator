@@ -13,6 +13,7 @@ export default {
     data() {
         return {
             buttons: [
+                { letter: "S", clicks: 0 },
                 { letter: "R", clicks: 0 },
                 { letter: "T", clicks: 0 },
                 { letter: "F", clicks: 0 },
@@ -24,6 +25,12 @@ export default {
     },
     methods: {
         handleClick(letter) {
+            if (letter === "S") {
+                this.selectedButton = letter;
+                this.buttons.forEach(button => { button.clicks = 0; });
+                this.$emit('change-tree', letter);
+                return;
+            }
             const button = this.buttons.find(b => b.letter === letter);
             button.clicks++;
             if (button.clicks === 1) {
@@ -52,6 +59,7 @@ export default {
             }
         },
         letterToWord(letter) {
+            if (letter === "S") return "Settings";
             if (letter === "R") {
                 return "Raw";
             } else if (letter === "T") {

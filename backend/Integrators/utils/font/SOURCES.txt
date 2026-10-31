@@ -1,0 +1,12 @@
+addFont.dll: official Kirikiri 2 32-bit plugin
+https://github.com/krkrz/krkr2/blob/master/kirikiri2/branches/2.32stable/kirikiri2/bin/win32/plugin/addFont.dll
+SHA-256: 66dcecbeb7980746a877670f64deb0201f0bf78cc97d70b190e077927d0be0e0
+
+Source and original readme:
+https://github.com/krkrz/krkr2/tree/master/kirikiri2/branches/2.32stable/kirikiri2/src/plugins/win32/addFont
+
+Engine license:
+https://github.com/krkrz/krkr2/blob/master/kirikiri2/branches/2.32stable/license.txt
+
+readme.txt and kirikiri-license.txt are preserved in their original encoding.
+Font files are supplied by the user and retain their own licenses.

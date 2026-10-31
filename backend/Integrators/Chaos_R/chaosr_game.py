@@ -280,6 +280,8 @@ class ChaosRGame(Game):
         """Integrate the text into the game."""
         self.ensure_packaging_defaults()
         self.refresh_packaging_config_from_project_definition()
+        from project_settings import apply
+        apply(self)
         self.generate_translated_files()
 
         if self.patching_mode == self.PATCHING_MODE_SAFE_PATCH:
@@ -293,6 +295,9 @@ class ChaosRGame(Game):
             )
 
         if self.patching_mode == self.PATCHING_MODE_FULL_REPACK:
+            if hasattr(self, "project_settings"):
+                from .project_output import full_repack
+                return full_repack(self)
             self.sync_translated_files_to_temp_unpack()
             self.repack_all_files()
             return f"For security reasons, please replace the original files with the .xp3 files in {self.temp_unpack_directory}."
@@ -301,6 +306,9 @@ class ChaosRGame(Game):
 
     def generate_translated_files(self):
         """Generate TranslatedFiles content shared by patch and full-repack packaging."""
+        if hasattr(self, "project_settings"):
+            from .project_output import prepare_name_mapping
+            prepare_name_mapping(self)
         for script_file in self.to_translate_file_list:
             script_file.update_from_textfiles()
 
@@ -308,7 +316,10 @@ class ChaosRGame(Game):
             relative_path = os.path.relpath(script_file.script_file_path, self.rawtext_directory)
             translated_path = os.path.join(self.translated_files_directory, relative_path)
 
-            script_file.generate_translated_rawfile(dest=translated_path, replace=True, encoding=self.target_encoding)
+            script_file.generate_translated_rawfile(
+                dest=translated_path, replace=True, encoding=self.target_encoding,
+                replace_names=getattr(self, "project_settings", {}).get("names", {}).get("mode") != "off",
+                encoding_errors="strict" if hasattr(self, "project_settings") else "ignore")
 
         self.populate_untranslated_script_files()
         self.apply_global_name_replacement_to_translated_files()
@@ -361,6 +372,9 @@ class ChaosRGame(Game):
     def pack_patchxp3(self):
         """Create one safe patch XP3 from TranslatedFiles script-like files."""
         self.ensure_packaging_defaults()
+        if hasattr(self, "project_settings"):
+            from .project_output import prepare_name_mapping
+            prepare_name_mapping(self)
         patch_source_files = self.select_patch_source_files()
         patch_storage_map = self.build_patch_storage_map(patch_source_files)
 
@@ -531,6 +545,21 @@ class ChaosRGame(Game):
         Apply global name replacement to translated decoded script files.
         Empty replacements are treated as no replacement.
         """
+        if hasattr(self, "project_settings"):
+            from .project_output import name_transform, name_signature, read_script
+            import hashlib
+            hashes = {}
+            updated = 0
+            for path in self.select_files(self.translated_files_directory, self.script_extensions):
+                source = Path(path)
+                original = read_script(source, self.target_encoding)
+                replaced = name_transform(self, original)
+                if replaced != original:
+                    source.write_text(replaced, encoding=self.target_encoding)
+                    updated += 1
+                hashes[str(source.resolve())] = hashlib.sha256(source.read_bytes()).hexdigest()
+            self._name_replacement_outputs = {"signature": name_signature(self), "hashes": hashes}
+            return updated
         mapping = self.load_global_name_replacement_mapping()
         if not mapping:
             logger.info("Skipping global name replacement because no valid mappings were found.")
@@ -595,7 +624,12 @@ class ChaosRGame(Game):
             if not os.path.exists(translated_directory):
                 os.makedirs(translated_directory, exist_ok=True)
 
-            shutil.copyfile(script_file.script_file_path, translated_path)
+            if hasattr(self, "project_settings"):
+                from .project_output import read_script
+                text = read_script(script_file.script_file_path, self.source_script_encoding)
+                Path(translated_path).write_text(text, encoding=self.target_encoding)
+            else:
+                shutil.copyfile(script_file.script_file_path, translated_path)
 
     def select_patch_source_files(self):
         """Select all managed script-like files from TranslatedFiles for safe patch packaging."""
@@ -641,6 +675,8 @@ class ChaosRGame(Game):
             raise ValueError("PatchOverrides escapes the project directory")
         allowed = set(self.script_extensions) | {".ttf", ".otf", ".ttc", ".tft", ".dll"}
         overrides = {}
+        from .project_output import legacy_font_paths
+        ignored = legacy_font_paths(self)
         for source in sorted(override_root.rglob("*")):
             if not source.resolve().is_relative_to(resolved_root):
                 raise ValueError(f"Patch override escapes PatchOverrides: {source}")
@@ -649,6 +685,8 @@ class ChaosRGame(Game):
             if source.suffix.lower() not in allowed:
                 raise ValueError(f"Unsupported patch override asset: {source}")
             storage = source.relative_to(override_root).as_posix()
+            if storage in ignored:
+                continue
             key = storage.lower()
             if key in overrides:
                 raise ValueError(f"Duplicate patch override storage path: {storage}")
@@ -695,7 +733,18 @@ class ChaosRGame(Game):
             destination_path = os.path.join(staging_directory, *storage_name.split("/"))
             os.makedirs(os.path.dirname(destination_path), exist_ok=True)
             shutil.copy2(source_file, destination_path)
+            if hasattr(self, "project_settings") and Path(source_file).suffix.lower() in self.script_extensions:
+                if Path(source_file).resolve().is_relative_to((Path(self.game_resources_directory)/"PatchOverrides").resolve()) and not storage_name.startswith("fonts/"):
+                    from .project_output import read_source
+                    Path(destination_path).write_text(read_source(self, source_file), encoding=self.target_encoding)
         self.stage_patch_config_bootstrap(patch_storage_map, staging_directory)
+        if hasattr(self, "project_settings"):
+            from .project_output import configure_staging, already_named
+            already_replaced = {storage for source, storage in patch_storage_map.items() if already_named(self, source)}
+            config_source = self.find_patch_config_source(patch_storage_map)
+            if config_source and already_named(self, config_source):
+                already_replaced.add("Config.tjs")
+            configure_staging(self, Path(staging_directory), already_replaced)
 
     def get_patch_storage_name(self, source_file):
         """Return the relative archive storage path for a TranslatedFiles source file."""
@@ -719,15 +768,16 @@ class ChaosRGame(Game):
         initialize_source = self.find_patch_initialize_source(patch_storage_map)
         resource_bootstrap_lines = []
         if initialize_source is not None:
-            with open(initialize_source, "r", encoding=self.target_encoding, errors="ignore") as file:
-                resource_bootstrap_lines = self.collect_resource_bootstrap_lines(file.read())
+            from .project_output import read_source
+            resource_bootstrap_lines = self.collect_resource_bootstrap_lines(
+                read_source(self, initialize_source))
 
         patch_directories = self.collect_patch_storage_directories(patch_storage_map.values())
         if not patch_directories:
             return
 
-        with open(config_source, "r", encoding=self.target_encoding, errors="ignore") as file:
-            config_text = file.read()
+        from .project_output import read_source
+        config_text = read_source(self, config_source)
 
         root_config_path = os.path.join(staging_directory, "Config.tjs")
         bootstrap_text = self.format_patch_config_bootstrap(patch_directories, resource_bootstrap_lines)

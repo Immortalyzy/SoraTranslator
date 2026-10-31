@@ -8,9 +8,9 @@
     </header>
     <div class="main-content">
       <SideBar class="side-bar" @change-tree="changeTree" @show-tree="showTree" />
-      <DirectoryTree :currentTreeDisplay="treeDisplay" @change-display="changeDisplay" class="directory-tree" />
+      <DirectoryTree v-show="displayType !== 'project_settings' && showTreeDisplay" :currentTreeDisplay="treeDisplay" @change-display="changeDisplay" class="directory-tree" />
       <MainDisplay :displayType="displayType" :filePath="filePath" class="file-display"
-        @change-display="changeDisplay" />
+        :class="{ 'settings-display': displayType === 'project_settings' }" @change-display="changeDisplay" />
       <ActionInfo class="action-info" />
     </div>
     <StatusBar :message="statusMessage" class="status-bar" />
@@ -58,6 +58,12 @@ export default {
       this.statusMessage = 'Displaying content...';
     },
     changeTree(letter) {
+      if (letter === 'S') {
+        this.changeDisplay('project_settings', '');
+        return;
+      }
+      if (this.displayType === 'project_settings') this.changeDisplay('empty', '');
+      this.showTreeDisplay = true;
       this.treeDisplay = letter;
       this.statusMessage = 'Changing tree display to ' + letter;
     },
@@ -153,6 +159,11 @@ body {
 .file-display {
   flex-basis: 70%;
   max-width: 70%;
+}
+
+.file-display.settings-display {
+  flex-basis: 83%;
+  max-width: 83%;
 }
 
 .action-info {

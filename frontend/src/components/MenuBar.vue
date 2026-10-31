@@ -70,9 +70,12 @@ export default {
             await http.post("/integrate_game", integrateRequest).then((response) => {
                 console.log(response.data);
                 const reponseInfo = response.data;
-                alert("Integration finished. " + reponseInfo["indication"]);
+                alert(reponseInfo.status
+                    ? "Integration finished. " + reponseInfo.indication
+                    : "Integration failed: " + (reponseInfo.error || "Check the backend log."));
             }).catch((error) => {
                 console.log(error);
+                alert("Integration failed: " + error.message);
             })
         },
         preferences() {

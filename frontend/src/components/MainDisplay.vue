@@ -1,5 +1,6 @@
 <template>
   <div class="table-container">
+    <ProjectSettings v-if="displayType === 'project_settings'" />
     <div v-if="displayType === 'new_project'">
       <NewProject @change-display="changeDisplay" />
     </div>
@@ -26,9 +27,11 @@ import NewProject from "./NewProject.vue";
 import InitializeProject from "./InitializeProject.vue";
 import TextDisplay from "./TextDisplay.vue";
 import PreferencesWindow from "./PreferencesWindow.vue";
+import ProjectSettings from "./ProjectSettings.vue";
 export default {
   name: "MainDisplay",
   components: {
+    ProjectSettings,
     NewProject,
     InitializeProject,
     TextDisplay,

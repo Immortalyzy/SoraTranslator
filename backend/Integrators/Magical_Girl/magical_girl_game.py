@@ -244,7 +244,17 @@ class MagicalGirlGame(Game):
             relative_path = os.path.relpath(script_file.script_file_path, self.rawtext_directory)
             translated_path = os.path.join(self.translated_files_directory, relative_path)
 
-            script_file.generate_translated_rawfile(dest=translated_path, replace=True, encoding=self.target_encoding)
+            script_file.generate_translated_rawfile(
+                dest=translated_path, replace=True, encoding=self.target_encoding,
+                replace_names=getattr(self, "project_settings", {}).get("names", {}).get("mode") != "off",
+                encoding_errors="strict" if hasattr(self, "project_settings") else "ignore")
+            if getattr(self, "project_settings", {}).get("names", {}).get("mode") == "all":
+                from global_name_replacement import apply_name_replacement_to_text
+                with open(translated_path, encoding=self.target_encoding) as stream:
+                    text = stream.read()
+                text = apply_name_replacement_to_text(text, self.load_global_name_replacement_mapping())
+                with open(translated_path, "w", encoding=self.target_encoding) as stream:
+                    stream.write(text)
 
             # get the relative path
             relative_path = os.path.relpath(script_file.translated_script_file_path, self.translated_files_directory)
@@ -253,7 +263,7 @@ class MagicalGirlGame(Game):
             # copy the file to the temp folder, overwrite if exists
             shutil.copyfile(script_file.translated_script_file_path, desitnation_path)
         self.repack_all_files()
-        return f"For security reasons, please replace the original files with the .xp3 files in {self.temp_unpack_directory}."
+        return f"NScript package created in {os.path.join(self.temp_unpack_directory, 'nscript')}. Copy nscript.dat into a copy of the game."
 
     # ==== methods for packeging ==================================================================
     def unpack_allfiles(self, replace=False):
@@ -292,7 +302,7 @@ class MagicalGirlGame(Game):
 
         # copy translated result file to the input directory
         translated_result_file = os.path.join(self.translated_files_directory, "result.txt")
-        os.mkdir(temp_nscript_dir)
+        os.makedirs(temp_nscript_dir, exist_ok=True)
         shutil.copyfile(translated_result_file, os.path.join(temp_nscript_dir, "0.txt"))
 
         # output file name

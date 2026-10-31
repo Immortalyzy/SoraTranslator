@@ -220,7 +220,7 @@ class ScriptFile:
 
         return True
 
-    def generate_translated_rawfile(self, dest="", replace=False, encoding="utf_8"):
+    def generate_translated_rawfile(self, dest="", replace=False, encoding="utf_8", replace_names=True, encoding_errors="ignore"):
         """generate a translated file from memory"""
         # if no translated file path is provided, generate one
         if self.translated_script_file_path == "" and dest == "":
@@ -231,7 +231,13 @@ class ScriptFile:
         # recreate the rawtext structure, inserting non-block content
         # todo: implement non-block string
         for block in self.blocks:
-            block.generate_full_rawblock()
+            translated_speaker = block.speaker_translated
+            try:
+                if not replace_names:
+                    block.speaker_translated = block.speaker_original
+                block.generate_full_rawblock()
+            finally:
+                block.speaker_translated = translated_speaker
             # write to file
 
         # get the directory of the text file
@@ -252,7 +258,7 @@ class ScriptFile:
                 return 1
 
         # create the raw file
-        with open(self.translated_script_file_path, "w", encoding=encoding, errors="ignore") as file:
+        with open(self.translated_script_file_path, "w", encoding=encoding, errors=encoding_errors) as file:
             for block in self.blocks:
                 lines_wroten += 1
                 file.write("".join(block.block_content_translated))

@@ -161,6 +161,8 @@ class Project:
 
     def integrate_game(self):
         """runs the game.integrate()"""
+        from project_settings import apply
+        apply(self.game)
         indication = self.game.integrate()
         return indication
 
