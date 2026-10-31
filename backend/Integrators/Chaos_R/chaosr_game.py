@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import re
 import subprocess
 import shutil
 from logging import getLogger
@@ -610,24 +611,54 @@ class ChaosRGame(Game):
         return source_files
 
     def build_patch_storage_map(self, source_files):
-        """Map source files to flat patch archive storage names and reject duplicates."""
+        """Map source files to patch archive storage paths and reject unsafe duplicates."""
         source_by_storage_name = {}
         for source_file in source_files:
-            storage_name = os.path.basename(source_file)
+            storage_name = self.get_patch_storage_name(source_file)
             source_by_storage_name.setdefault(storage_name.lower(), []).append(source_file)
 
         duplicate_entries = {
             storage_key: paths for storage_key, paths in source_by_storage_name.items() if len(paths) > 1
         }
         if duplicate_entries:
-            message_lines = ["Duplicate patch storage filenames detected:"]
-            for paths in duplicate_entries.values():
-                message_lines.append(f"- {os.path.basename(paths[0])}:")
+            message_lines = ["Duplicate patch storage paths detected:"]
+            for storage_key, paths in duplicate_entries.items():
+                message_lines.append(f"- {storage_key}:")
                 for path in paths:
                     message_lines.append(f"  {path}")
             raise ValueError("\n".join(message_lines))
 
-        return {source_file: os.path.basename(source_file) for source_file in source_files}
+        storage_map = {source_file: self.get_patch_storage_name(source_file) for source_file in source_files}
+        return self.apply_patch_overrides(storage_map)
+
+    def apply_patch_overrides(self, storage_map):
+        """Overlay explicit project assets/scripts without passing binaries through translation."""
+        override_root = Path(self.game_resources_directory) / "PatchOverrides"
+        if not override_root.exists():
+            return storage_map
+        resolved_root = override_root.resolve()
+        if not resolved_root.is_relative_to(Path(self.game_resources_directory).resolve()):
+            raise ValueError("PatchOverrides escapes the project directory")
+        allowed = set(self.script_extensions) | {".ttf", ".otf", ".ttc", ".tft", ".dll"}
+        overrides = {}
+        for source in sorted(override_root.rglob("*")):
+            if not source.resolve().is_relative_to(resolved_root):
+                raise ValueError(f"Patch override escapes PatchOverrides: {source}")
+            if not source.is_file():
+                continue
+            if source.suffix.lower() not in allowed:
+                raise ValueError(f"Unsupported patch override asset: {source}")
+            storage = source.relative_to(override_root).as_posix()
+            key = storage.lower()
+            if key in overrides:
+                raise ValueError(f"Duplicate patch override storage path: {storage}")
+            overrides[key] = (str(source), storage)
+        result = {
+            source: storage for source, storage in storage_map.items()
+            if storage.lower() not in overrides
+        }
+        result.update({source: storage for source, storage in overrides.values()})
+        return result
 
     def get_patch_output_directory(self):
         """Return the project-owned directory where patch archives are written."""
@@ -659,9 +690,159 @@ class ChaosRGame(Game):
         return staging_directory
 
     def stage_patch_files(self, patch_storage_map, staging_directory):
-        """Copy patch source files into staging using flat root storage names."""
+        """Copy patch source files into staging using archive storage paths."""
         for source_file, storage_name in patch_storage_map.items():
-            shutil.copy2(source_file, os.path.join(staging_directory, storage_name))
+            destination_path = os.path.join(staging_directory, *storage_name.split("/"))
+            os.makedirs(os.path.dirname(destination_path), exist_ok=True)
+            shutil.copy2(source_file, destination_path)
+        self.stage_patch_config_bootstrap(patch_storage_map, staging_directory)
+
+    def get_patch_storage_name(self, source_file):
+        """Return the relative archive storage path for a TranslatedFiles source file."""
+        translated_root = os.path.abspath(self.translated_files_directory)
+        source_path = os.path.abspath(source_file)
+        if os.path.commonpath([translated_root, source_path]) != translated_root:
+            raise ValueError(f"Patch source path escapes TranslatedFiles: {source_file}")
+
+        relative_path = os.path.relpath(source_path, translated_root)
+        storage_name = relative_path.replace(os.sep, "/")
+        if storage_name.startswith("../") or storage_name == ".." or storage_name.startswith("/"):
+            raise ValueError(f"Invalid patch storage path: {source_file}")
+        return storage_name
+
+    def stage_patch_config_bootstrap(self, patch_storage_map, staging_directory):
+        """Create a root Config.tjs that registers relative paths inside the patch archive."""
+        config_source = self.find_patch_config_source(patch_storage_map)
+        if config_source is None:
+            return
+
+        initialize_source = self.find_patch_initialize_source(patch_storage_map)
+        resource_bootstrap_lines = []
+        if initialize_source is not None:
+            with open(initialize_source, "r", encoding=self.target_encoding, errors="ignore") as file:
+                resource_bootstrap_lines = self.collect_resource_bootstrap_lines(file.read())
+
+        patch_directories = self.collect_patch_storage_directories(patch_storage_map.values())
+        if not patch_directories:
+            return
+
+        with open(config_source, "r", encoding=self.target_encoding, errors="ignore") as file:
+            config_text = file.read()
+
+        root_config_path = os.path.join(staging_directory, "Config.tjs")
+        bootstrap_text = self.format_patch_config_bootstrap(patch_directories, resource_bootstrap_lines)
+        with open(root_config_path, "w", encoding=self.target_encoding, errors="ignore") as file:
+            file.write(bootstrap_text)
+            file.write(config_text)
+
+    @staticmethod
+    def find_patch_config_source(patch_storage_map):
+        """Find the translated Config.tjs source used as the safe-patch bootstrap host."""
+        config_sources = [
+            source_file
+            for source_file, storage_name in patch_storage_map.items()
+            if os.path.basename(storage_name).lower() == "config.tjs"
+        ]
+        if not config_sources:
+            return None
+        return sorted(config_sources, key=lambda path: (len(Path(path).parts), path.lower()))[0]
+
+    @staticmethod
+    def find_patch_initialize_source(patch_storage_map):
+        """Find the translated Initialize.tjs source that contains Chaos-R resource setup."""
+        initialize_sources = [
+            source_file
+            for source_file, storage_name in patch_storage_map.items()
+            if os.path.basename(storage_name).lower() == "initialize.tjs"
+        ]
+        if not initialize_sources:
+            return None
+        return sorted(initialize_sources, key=lambda path: (len(Path(path).parts), path.lower()))[0]
+
+    def collect_resource_bootstrap_lines(self, initialize_text):
+        """Translate original Initialize.tjs resource path setup into bootstrap-safe lines."""
+        lines = []
+        seen = set()
+        for raw_line in initialize_text.splitlines():
+            bootstrap_line = self.translate_resource_bootstrap_line(raw_line)
+            if bootstrap_line is None or bootstrap_line in seen:
+                continue
+            seen.add(bootstrap_line)
+            lines.append(bootstrap_line)
+        return lines
+
+    def translate_resource_bootstrap_line(self, line):
+        """Return a single TJS bootstrap statement for supported resource path setup lines."""
+        archive_match = re.match(r'^\s*useArchiveIfExists\("([^"]+\.xp3)"\)\s*;', line)
+        if archive_match:
+            archive_name = self.escape_tjs_string(archive_match.group(1))
+            return (
+                f'if(Storages.isExistentStorage(System.exePath + "{archive_name}")) '
+                f'Storages.addAutoPath(System.exePath + "{archive_name}>");'
+            )
+
+        autopatch_match = re.match(r"^\s*Storages\.addAutoPath\((.+?)\)\s*;", line)
+        if autopatch_match is None:
+            return None
+
+        expression = autopatch_match.group(1).strip()
+        literal_match = re.match(r'^"([^"]+)"$', expression)
+        if literal_match:
+            path = self.escape_tjs_string(literal_match.group(1))
+            return f'Storages.addAutoPath("{path}");'
+
+        archive_path_match = re.match(r'^System\.exePath\s*\+\s*"([^"]+\.xp3>[^"]*)"$', expression)
+        if archive_path_match:
+            storage_path = archive_path_match.group(1)
+            archive_name = storage_path.split(">", 1)[0]
+            escaped_archive_name = self.escape_tjs_string(archive_name)
+            escaped_storage_path = self.escape_tjs_string(storage_path)
+            return (
+                f'if(Storages.isExistentStorage(System.exePath + "{escaped_archive_name}")) '
+                f'Storages.addAutoPath(System.exePath + "{escaped_storage_path}");'
+            )
+
+        system_path_match = re.match(r'^System\.exePath\s*\+\s*"([^"]+)"$', expression)
+        if system_path_match:
+            path = self.escape_tjs_string(system_path_match.group(1))
+            return f'Storages.addAutoPath(System.exePath + "{path}");'
+
+        return None
+
+    @staticmethod
+    def collect_patch_storage_directories(storage_names):
+        """Collect all parent storage directories needed for basename resource lookup."""
+        directories = set()
+        for storage_name in storage_names:
+            parts = storage_name.split("/")[:-1]
+            for index in range(1, len(parts) + 1):
+                directories.add("/".join(parts[:index]) + "/")
+        return sorted(directories, key=lambda value: (value.count("/"), value.lower()))
+
+    def format_patch_config_bootstrap(self, patch_directories, resource_bootstrap_lines=None):
+        """Return TJS code that maps original resource preparation to this patch archive."""
+        patch_archive_name = self.escape_tjs_string(self.patch_archive_name)
+        lines = [
+            "/* SoraTranslator safe patch path bootstrap. */\n",
+            "/* Replays original resource paths, then registers translated archive directories. */\n",
+        ]
+        if resource_bootstrap_lines:
+            for resource_line in resource_bootstrap_lines:
+                lines.append(f"{resource_line}\n")
+            lines.append("\n")
+
+        for directory in patch_directories:
+            escaped_directory = self.escape_tjs_string(directory)
+            lines.append(
+                f'Storages.addAutoPath(System.exePath + "{patch_archive_name}>{escaped_directory}");\n'
+            )
+        lines.append("\n")
+        return "".join(lines)
+
+    @staticmethod
+    def escape_tjs_string(value):
+        """Escape a value for a double-quoted TJS string literal."""
+        return str(value).replace("\\", "\\\\").replace('"', '\\"')
 
     def _ensure_project_owned_path(self, path):
         """Ensure generated patch paths stay within the Sora project directory."""

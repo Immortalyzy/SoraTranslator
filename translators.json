@@ -44,7 +44,7 @@
             "token": "ENV:DEEPSEEK_API_KEY",
             "models": [
                 "deepseek-1.0",
-                "deepseek-v4-flash",
+                "deepseek-flash",
                 "deepseek-v4-pro"
             ]
         }

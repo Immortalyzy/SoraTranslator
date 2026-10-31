@@ -5,6 +5,7 @@ config.user.json
 .codex
 openspec
 */tests/data/*
+tmp
 
 
 # Byte-compiled / optimized / DLL files
